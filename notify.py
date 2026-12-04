@@ -29,6 +29,15 @@ WEEKDAY_JP = ["月", "火", "水", "木", "金", "土", "日"]
 PLACE_MEDALS = {1: "🥇", 2: "🥈", 3: "🥉"}
 
 
+def grade_win_banner(grade: str, place: int | None) -> str:
+    """重賞を勝ったときのお祝い見出し（それ以外は空文字）"""
+    if place != 1 or not grade:
+        return ""
+    if grade == "G1":
+        return "👑🏆🎉 **G1制覇！！** 🎉🏆👑"
+    return f"🏆🎉 **重賞制覇！（{grade}）** 🎉🏆"
+
+
 def load_horses() -> list[dict]:
     if not HORSES_FILE.exists():
         print(f"エラー: {HORSES_FILE} が見つかりません。先に import_horses.py を実行してください。")
@@ -152,11 +161,11 @@ def build_schedule_message(
                 race_order.append(key)
             races[key]["horses"].append((name, owners_str, e))
 
-    lines = [f"📅 **今週の出走予定**（{format_date(this_start)}〜{format_date(this_end)}）\n"]
+    lines = [f"📅 **今週の出走予定**（{format_date(this_start)}〜{format_date(this_end)}）"]
 
     if not race_order:
         lines.append("今週の出走予定はありません。")
-        return "\n".join(lines)
+        return "\n\n".join(lines)
 
     race_order.sort(key=lambda k: (races[k]["entry"].race_date, races[k]["entry"].venue, races[k]["entry"].race_num or 0))
 
@@ -172,6 +181,9 @@ def build_schedule_message(
                 place_str = f" → {he.place}着 {medal}" if he.place else " → 結果確定"
             else:
                 place_str = ""
+            banner = grade_win_banner(e.grade, he.place) if he.confirmed else ""
+            if banner:
+                place_str += f"　{banner}"
             horse_lines.append(f"　🐴 **{name}**（{owners_str}）{place_str}")
 
         lines.append(
@@ -180,7 +192,8 @@ def build_schedule_message(
             + f"\n　🔗 <{e.race_url}>"
         )
 
-    return "\n".join(lines)
+    # レースごとに空行を挟んで読みやすくする
+    return "\n\n".join(lines)
 
 
 def has_cached_race_on(week_cache: dict[str, list[dict]], d: date) -> bool:
@@ -197,7 +210,7 @@ def build_results_message(horses: list[dict], verbose: bool = False) -> str:
     week_cache = load_week_cache()
 
     period = format_date(sat) if sat == sun else f"{format_date(sat)}〜{format_date(sun)}"
-    lines = [f"🏆 **今週末のレース結果**（{period}）\n"]
+    lines = [f"🏆 **今週末のレース結果**（{period}）"]
     any_result = False
 
     for i, horse_id in enumerate(unique_ids, 1):
@@ -257,8 +270,10 @@ def build_results_message(horses: list[dict], verbose: bool = False) -> str:
             medal = PLACE_MEDALS.get(e.place, "")
             place_str = f"{e.place}着 {medal}" if e.place else "着順未取得"
             venue_race = f"{e.venue}{e.race_num}R " if e.venue and e.race_num else ""
+            banner = grade_win_banner(e.grade, e.place)
             lines.append(
-                f"🐴 **{name}**（{owners_str}）\n"
+                (f"{banner}\n" if banner else "")
+                + f"🐴 **{name}**（{owners_str}）\n"
                 f"　→ {format_date(e.race_date)} | {venue_race}{e.race_name}{grade_tag} {place_str}\n"
                 f"　🔗 <{e.race_url}>"
             )
@@ -266,7 +281,8 @@ def build_results_message(horses: list[dict], verbose: bool = False) -> str:
     if not any_result:
         lines.append("今週末の出走はありませんでした。")
 
-    return "\n".join(lines)
+    # レースごとに空行を挟んで読みやすくする
+    return "\n\n".join(lines)
 
 
 def main():
