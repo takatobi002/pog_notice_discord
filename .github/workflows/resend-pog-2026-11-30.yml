@@ -12,8 +12,8 @@ jobs:
     timeout-minutes: 15
     env:
       # 1回目は CHECK（投稿しない）。件数を確認してから POST に切り替え、件数を EXPECTED に入れる
-      RESEND_MODE: CHECK
-      EXPECTED: "0"
+      RESEND_MODE: POST
+      EXPECTED: "8"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -59,8 +59,11 @@ jobs:
               raise SystemExit(0)
           if count != int(os.environ["EXPECTED"]):
               raise SystemExit("Posting stopped: entry count differs from the check run.")
+          body = "📌 11/28〜30分の再送（月曜分の自動投稿が漏れていました）\n\n" + message
+          if len(body) > 2000:
+              raise SystemExit(f"Posting stopped: message too long for Discord ({len(body)} chars).")
           try:
-              discord_notify.post("📌 11/28〜30分の再送（月曜分の自動投稿が漏れていました）\n\n" + message)
+              discord_notify.post(body)
           except Exception as error:
               raise SystemExit(f"Discord result uncertain or failed: {type(error).__name__}") from None
           print("Discord accepted the resend.")
