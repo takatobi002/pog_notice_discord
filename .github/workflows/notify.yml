@@ -48,14 +48,21 @@ jobs:
       - name: Determine mode
         id: mode
         run: |
+          # 曜日は実行時刻ではなく「どのcronで起動したか」で判定する。
+          # GitHubの定期実行は数時間〜半日遅れることがあり、月曜分が火曜(UTC)に
+          # ずれ込むと日曜用の判定になって結果が投稿されないため（2026/11/30の週で発生）。
+          SCHEDULE="${{ github.event.schedule }}"
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "mode=${{ github.event.inputs.mode }}" >> $GITHUB_OUTPUT
-          elif [ "$(date -u +%u)" = "5" ]; then
+          elif [ "$SCHEDULE" = "0 12 * * 5" ]; then
             echo "mode=schedule" >> $GITHUB_OUTPUT
-          elif [ "$(date -u +%u)" = "1" ]; then
+          elif [ "$SCHEDULE" = "0 12 * * 1" ]; then
             echo "mode=results --only-if-monday-race" >> $GITHUB_OUTPUT
-          else
+          elif [ "$SCHEDULE" = "0 12 * * 0" ]; then
             echo "mode=results --skip-if-monday-race" >> $GITHUB_OUTPUT
+          else
+            echo "エラー: 想定外のスケジュール '$SCHEDULE' です。cronの記述と判定を揃えてください。" >&2
+            exit 1
           fi
 
       # 金曜の出走予定投稿時に生成される this_week_races.json を、日曜の結果
