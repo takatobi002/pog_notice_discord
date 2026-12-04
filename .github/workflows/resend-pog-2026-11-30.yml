@@ -1,0 +1,67 @@
+name: Resend POG results for November 28–30
+on:
+  push:
+    branches: [check/pog-results-2026-11-30]
+    paths: [.github/workflows/resend-pog-2026-11-30.yml]
+permissions:
+  contents: read
+jobs:
+  resend:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # 1回目は CHECK（投稿しない）。件数を確認してから POST に切り替え、件数を EXPECTED に入れる
+      RESEND_MODE: CHECK
+      EXPECTED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - uses: actions/cache/restore@v4
+        with:
+          path: this_week_races.json
+          key: race-cache-2026-49
+      - name: Check or resend results
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          HORSES_JSON: ${{ secrets.HORSES_JSON }}
+        run: |
+          python - <<'PY'
+          import contextlib, io, json, os
+          from collections import Counter
+          from datetime import date
+          from pathlib import Path
+          import discord_notify, netkeiba, notify
+
+          sat, mon = date(2026, 11, 28), date(2026, 11, 30)
+          notify.this_weekend_range = lambda: (sat, mon)
+          prefix = netkeiba.RESULT_PAGE_URL.split("{")[0]
+          try:
+              horses = json.loads(os.environ["HORSES_JSON"])
+              assert horses
+              # 公開リポジトリなので馬名・指名者はログに出さない
+              with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                  message = notify.build_results_message(horses)
+          except Exception as error:
+              raise SystemExit(f"Result check failed: {type(error).__name__}") from None
+
+          count = message.count(prefix)
+          per_day = Counter(d for d in ("11/28(土)", "11/29(日)", "11/30(月)") for line in message.splitlines() if line.startswith("　→ " + d))
+          print("Target period: 2026-11-28 to 2026-11-30")
+          print(f"Race cache present: {Path('this_week_races.json').is_file()}")
+          print(f"Result entries: {count}  by day: {dict(per_day)}")
+
+          if os.environ["RESEND_MODE"] != "POST":
+              print("Check only. Nothing was posted.")
+              raise SystemExit(0)
+          if count != int(os.environ["EXPECTED"]):
+              raise SystemExit("Posting stopped: entry count differs from the check run.")
+          try:
+              discord_notify.post("📌 11/28〜30分の再送（月曜分の自動投稿が漏れていました）\n\n" + message)
+          except Exception as error:
+              raise SystemExit(f"Discord result uncertain or failed: {type(error).__name__}") from None
+          print("Discord accepted the resend.")
+          PY
