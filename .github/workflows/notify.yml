@@ -21,6 +21,8 @@ on:
           - results
           - results --skip-if-monday-race
           - results --only-if-monday-race
+          - schedule --dry-run
+          - results --dry-run
 
 jobs:
   notify:
@@ -66,8 +68,8 @@ jobs:
           fi
 
       # 金曜の出走予定投稿時に生成される this_week_races.json を、日曜の結果
-      # 投稿まで引き継ぐためのキャッシュ。netkeiba側の「次走情報」が既に次の
-      # レース登録へ切り替わっていて結果が取得できないケースの補完に使う。
+      # 投稿まで引き継ぐためのキャッシュ。結果はこのキャッシュにあるレースだけを
+      # JRAに見に行く（ないときは対象日の全レースを見る）。
       # notify.py の週の定義（土〜金、金曜は翌週扱い）に合わせ、金曜(schedule)〜
       # 翌木曜の実行同士でのみ共有される。ISO週は月曜始まりなので、3日ずらすと
       # 金〜木がちょうど同じISO週に収まる。リポジトリへのpush権限は不要。

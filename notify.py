@@ -20,7 +20,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import discord_notify
-import netkeiba
+import jra
 
 HORSES_FILE = Path(__file__).parent / "horses.json"
 WEEK_CACHE_FILE = Path(__file__).parent / "this_week_races.json"
@@ -112,13 +112,12 @@ def build_schedule_message(
 
     同じレースに複数の指名馬が出走する場合は1つにまとめて表示する。
     week_cache を渡すと、今週の出走予定を horse_id ごとに書き込む。
-    日曜の結果取得時に、netkeiba側の「次走情報」が既に次のレースへ
-    切り替わってしまい今週末の結果を見失うケースへの備え（詳細は
-    build_results_message を参照）。
+    日曜・月曜の結果取得では、このキャッシュにあるレースだけを見に行く。
     """
     this_start, this_end = this_week_range()
     id_to_owners, id_to_name = _dedup_horses(horses)
     unique_ids = list(id_to_owners.keys())
+    entries_by_id = jra.get_week_entries(set(unique_ids), this_start, this_end, verbose=verbose)
 
     # レースごとにまとめる（race_id → {"entry": 代表のRaceEntry, "horses": [(name, owners_str, entry), ...]}）
     races: dict[str, dict] = {}
@@ -129,15 +128,10 @@ def build_schedule_message(
         owners_str = _owners_label(id_to_owners[horse_id])
         dup = f" (共同指名: {len(id_to_owners[horse_id])}人)" if len(id_to_owners[horse_id]) > 1 else ""
 
-        if verbose:
-            print(f"[{i:2d}/{len(unique_ids)}] {name}{dup} ...", end=" ", flush=True)
-
-        entries = netkeiba.get_race_entries(horse_id)
-        # 今週全て（地方競馬平日含む）。確定済みも含める
-        this_week = [e for e in entries if this_start <= e.race_date <= this_end]
+        this_week = entries_by_id.get(horse_id, [])
 
         if verbose:
-            print(f"戦績{len(entries)}件 {'今週' + str(len(this_week)) + '件' if this_week else '対象なし'}")
+            print(f"[{i:2d}/{len(unique_ids)}] {name}{dup} ... {'今週' + str(len(this_week)) + '件' if this_week else '対象なし'}")
 
         if week_cache is not None and this_week:
             week_cache[horse_id] = [
@@ -209,66 +203,33 @@ def build_results_message(horses: list[dict], verbose: bool = False) -> str:
     unique_ids = list(id_to_owners.keys())
     week_cache = load_week_cache()
 
+    # 金曜のキャッシュがあれば、そのレースだけ結果を見に行く。
+    # キャッシュがない（restore失敗・初回など）ときは期間内の全レースを見る。
+    cached_ids = {
+        c["race_id"]
+        for entries in week_cache.values()
+        for c in entries
+        if c.get("race_id") and sat.isoformat() <= c.get("race_date", "") <= sun.isoformat()
+    }
+    only = cached_ids if week_cache else None
+    if verbose:
+        print("キャッシュなし: 全レースの結果を確認します" if only is None else f"キャッシュのレース {len(only)} 件の結果を確認します")
+    results_by_id = jra.get_results(set(unique_ids), sat, sun, only_race_ids=only, verbose=verbose)
+
     period = format_date(sat) if sat == sun else f"{format_date(sat)}〜{format_date(sun)}"
     lines = [f"🏆 **今週末のレース結果**（{period}）"]
     any_result = False
 
-    for i, horse_id in enumerate(unique_ids, 1):
+    for horse_id in unique_ids:
         name = id_to_name[horse_id]
         owners_str = _owners_label(id_to_owners[horse_id])
-        dup = f" (共同指名: {len(id_to_owners[horse_id])}人)" if len(id_to_owners[horse_id]) > 1 else ""
-
-        if verbose:
-            print(f"[{i:2d}/{len(unique_ids)}] {name}{dup} ...", end=" ", flush=True)
-
-        entries = netkeiba.get_race_entries(horse_id)
-        # 今週末の確定済み結果のみ表示
-        weekend = [e for e in entries if sat <= e.race_date <= sun and e.confirmed]
-
-        # netkeiba側の「次走情報」が既に来週以降の登録へ切り替わっていると、
-        # 戦績テーブルの反映が間に合わない場合に今週末の結果が両ソースから
-        # 抜け落ちてしまう。金曜の予定投稿時に保存したキャッシュのレースIDを
-        # 直接結果ページで確認し、見つかった分を補完する。
-        found_race_ids = {e.race_id for e in weekend if e.race_id}
-        for cached in week_cache.get(horse_id, []):
-            if cached.get("race_id") in found_race_ids:
-                continue
-            try:
-                race_date = date.fromisoformat(cached["race_date"])
-                if not (sat <= race_date <= sun):
-                    continue
-                place = netkeiba.fetch_confirmed_place(cached["race_id"], horse_id)
-            except Exception as ex:
-                # キャッシュ補完は失敗しても致命的ではないため、1件のエラーで
-                # 全体を止めずスキップする（形式不正・通信エラー等）
-                if verbose:
-                    print(f"  ↳ キャッシュ補完に失敗（スキップ）: {ex}")
-                continue
-            if place is None:
-                continue
-            weekend.append(netkeiba.RaceEntry(
-                race_id=cached["race_id"],
-                race_name=cached["race_name"],
-                race_date=race_date,
-                venue=cached["venue"],
-                race_num=cached["race_num"],
-                grade=cached["grade"],
-                place=place,
-                race_url=netkeiba.RESULT_PAGE_URL.format(race_id=cached["race_id"]),
-                confirmed=True,
-            ))
-            found_race_ids.add(cached["race_id"])
-            if verbose:
-                print(f"  ↳ キャッシュ経由で結果を補完: {cached['race_name']} {place}着")
-
-        if verbose:
-            print(f"戦績{len(entries)}件 {'今週末結果' + str(len(weekend)) + '件' if weekend else '対象なし'}")
+        weekend = sorted(results_by_id.get(horse_id, []), key=lambda e: (e.race_date, e.race_id))
 
         for e in weekend:
             any_result = True
             grade_tag = f" [{e.grade}]" if e.grade else ""
             medal = PLACE_MEDALS.get(e.place, "")
-            place_str = f"{e.place}着 {medal}" if e.place else "着順未取得"
+            place_str = f"{e.place}着 {medal}" if e.place else "着順なし（取消・除外・中止など）"
             venue_race = f"{e.venue}{e.race_num}R " if e.venue and e.race_num else ""
             banner = grade_win_banner(e.grade, e.place)
             lines.append(
@@ -304,7 +265,7 @@ def main():
         parser.error("--skip-if-monday-race / --only-if-monday-race は results モードでのみ使えます")
 
     horses = load_horses()
-    print(f"{len(horses)} 頭の指名馬を読み込みました。netkeibaから情報取得中...")
+    print(f"{len(horses)} 頭の指名馬を読み込みました。JRA公式から情報取得中...")
 
     if args.mode == "schedule":
         week_cache: dict[str, list[dict]] = {}
